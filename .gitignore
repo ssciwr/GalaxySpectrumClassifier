@@ -1,6 +1,6 @@
 
 # Ignore setuptools_scm generated version file
-GalaxySpectrumClassifier/_version.py
+_version.py
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
