@@ -15,6 +15,17 @@ import torch.utils.data
 from .utils import load_type
 
 
+def _resolve_hook(hook: Callable | str | dict[str, str]) -> Callable:
+    """Resolve a dataset hook import while preserving callable hooks."""
+    if isinstance(hook, str):
+        return load_type(hook)
+    if callable(hook):
+        return hook
+    if isinstance(hook, dict) and hook.keys() == {"type"}:
+        return load_type(hook["type"])
+    raise TypeError("Dataset hooks must be callables, import paths, or type mappings")
+
+
 class TabularDataset(torch.utils.data.Dataset):
     """Present a Hugging Face ``datasets`` dataset as one indexed dataset.
 
@@ -30,9 +41,9 @@ class TabularDataset(torch.utils.data.Dataset):
         self,
         path: str | None = None,
         data_format: str = "csv",
-        transform: Callable | str | None = None,
-        pre_transform: Callable | str | None = None,
-        pre_filter: Callable | str | None = None,
+        transform: Callable | str | dict[str, str] | None = None,
+        pre_transform: Callable | str | dict[str, str] | None = None,
+        pre_filter: Callable | str | dict[str, str] | None = None,
         label_columns: str | list[str] | None = None,
         squeeze_labels: bool = True,
         hf_dataset_kwargs: dict[str, Any] | None = None,
@@ -52,15 +63,18 @@ class TabularDataset(torch.utils.data.Dataset):
                 ``datasets.load_dataset`` (e.g. "csv", "parquet"), and the
                 file extension globbed for under ``path``. Defaults to
                 "csv".
-            transform (Callable | str | None, optional): Callable, or
-                import path to one, applied lazily each time a sample is
+            transform (Callable | str | dict[str, str] | None, optional):
+                Callable, dotted import path, or {"type": "module.function"}
+                mapping, applied lazily each time a sample is
                 retrieved, after ``pre_filter`` and ``pre_transform``.
                 Defaults to None.
-            pre_transform (Callable | str | None, optional): Callable, or
-                import path to one, applied once to every row at
+            pre_transform (Callable | str | dict[str, str] | None, optional):
+                Callable, dotted import path, or {"type": "module.function"}
+                mapping, applied once to every row at
                 construction. Defaults to None.
-            pre_filter (Callable | str | None, optional): Callable, or
-                import path to one, applied once to every row at
+            pre_filter (Callable | str | dict[str, str] | None, optional):
+                Callable, dotted import path, or {"type": "module.function"}
+                mapping, applied once to every row at
                 construction. Defaults to None.
             label_columns (str | list[str] | None, optional): Name of one
                 target column or an ordered collection of target columns,
@@ -129,15 +143,11 @@ class TabularDataset(torch.utils.data.Dataset):
             ]
 
         if pre_filter is not None:
-            _pre_filter = load_type(pre_filter)
-
-            ds = ds.filter(_pre_filter, **(pre_filter_kwargs or {}))
+            ds = ds.filter(_resolve_hook(pre_filter), **(pre_filter_kwargs or {}))
 
         if pre_transform is not None:
-            _pre_transform = load_type(pre_transform)
-            ds = ds.map(_pre_transform, **(pre_transform_kwargs or {}))
+            ds = ds.map(_resolve_hook(pre_transform), **(pre_transform_kwargs or {}))
 
-        _transform = transform
         _transform_kwargs = deepcopy(transform_kwargs)
         if transform:
             if (
@@ -164,10 +174,9 @@ class TabularDataset(torch.utils.data.Dataset):
                     )
                 )
 
-            if isinstance(transform, str):
-                _transform = load_type(transform)
-
-            ds = ds.with_transform(_transform, **(_transform_kwargs or {}))
+            ds = ds.with_transform(
+                _resolve_hook(transform), **(_transform_kwargs or {})
+            )
         else:
             self.active_transform = False
 
