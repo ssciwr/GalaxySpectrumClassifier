@@ -87,21 +87,34 @@ for training galaxy-spectrum classifiers and related tabular models:
 
 Most objects can be created directly from dictionaries, which makes YAML files a
 convenient way to describe an experiment. The `configs/` directory contains
-examples for sklearn and skorch-based training.
+examples for sklearn and skorch-based training. Both trainers accept dataset
+splits at call time. Run this example from the repository root after preparing
+the Arrow cache shown in the [dataset notebook](notebooks/dataset_examples.ipynb).
 
 ```python
+from pathlib import Path
+
+import torch
 import yaml
+from torch.utils.data import random_split
 
 from GalaxySpectrumClassifier import SimpleTrainer, TabularDataset
 
 with open("configs/binary_classsifier_simple_example.yaml") as stream:
     config = yaml.safe_load(stream)
 
-dataset = TabularDataset.from_config(config["dataset"] | {"label_columns": "source"})
-trainer = SimpleTrainer.from_config(config["trainer"])
+loader_options = config["dataset"]["hf_dataset_kwargs"]
+loader_options["data_files"] = str(Path("notebooks") / loader_options["data_files"])
+dataset = TabularDataset.from_config(config["dataset"])
+train_data, test_data = random_split(
+    dataset, [0.8, 0.2], generator=torch.Generator().manual_seed(42)
+)
+trainer = SimpleTrainer.from_config(
+    config["trainer"] | {"output_path": "training/example"}
+)
 
-trainer.fit(dataset)
-scores = trainer.evaluate(dataset)
+trainer.train(train_data)
+scores = trainer.evaluate(test_data)
 trainer.save_snapshot("example-run")
 ```
 
@@ -120,7 +133,7 @@ already exist:
 
 ```python
 restored = SimpleTrainer.load_snapshot(
-    "training/original/example-run",
+    "training/example/example-run",
     save_to="training/resumed",
 )
 ```
@@ -140,10 +153,18 @@ feature and target arrays. It supports sklearn-style estimators, skorch
 estimators, optional sklearn calibration wrappers, task-aware metrics, snapshots,
 and standalone model export.
 
-`EpochTrainer` owns separate training, validation, and test dataset
-configuration. It is the better fit for torch models that should train in
-batches over multiple epochs, with skorch callbacks, checkpointing, early
-stopping, learning-rate schedulers, metrics, snapshots, and model export.
+`EpochTrainer` trains torch models in batches over multiple epochs with
+skorch callbacks and checkpointing. Pass a validation split to
+`trainer.train(train_data, validation_data=val_data)`, then score held-out
+samples with `trainer.evaluate(test_data)`. Caller-supplied datasets are
+provided again after loading a snapshot. Older configs and snapshots with
+`*_dataset_args` and `*_dataset_kwargs` still supply default splits.
+
+When building splits for `EpochTrainer`, use the target shape and dtype expected
+by the loss. For example, binary classification with `BCEWithLogitsLoss` uses
+floating-point labels with one scalar per sample. For an MSE regression model
+with output shaped `(batch_size, 1)`, use `squeeze_labels=False` to keep the target
+column dimension. See the [epoch trainer notebook](notebooks/epochtrainer_examples.ipynb).
 
 ### Tabular datasets
 
@@ -153,9 +174,8 @@ It loads the sorted files matching `*.{data_format}` with Hugging Face
 Face Datasets, such as `csv` or `parquet`, and rows can be indexed like a torch
 dataset. If `hf_dataset_kwargs` contains `data_files`, that value is passed through
 unchanged and `path` must be omitted; exactly one of `path` and `data_files` is
-required. The `split` loader argument is intentionally not supported because
-training, validation, and test splitting belongs to the torch/skorch training
-workflow. For more details, have a look at the huggingface `datasets` documentation.
+required. Choose training, validation, and test splits from the dataset in the
+calling workflow.
 
 The dataset configuration names the data path, Hugging Face format, loader options,
 and target column or columns:
