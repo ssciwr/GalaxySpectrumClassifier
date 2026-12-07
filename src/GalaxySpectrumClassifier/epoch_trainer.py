@@ -14,7 +14,11 @@ from .utils import (
     EXPORT_FORMATS,
     TASKS,
 )
-from skorch import NeuralNetBinaryClassifier, NeuralNetClassifier, NeuralNetRegressor
+from skorch import (
+    NeuralNetBinaryClassifier,
+    NeuralNetClassifier,
+    NeuralNetRegressor,
+)
 from skorch.helper import predefined_split
 from skorch.callbacks import (
     LRScheduler,
@@ -82,6 +86,7 @@ class EpochTrainer(TrainerProtocol):
         early_stopping_kwargs: dict[str, Any] | None = None,
         export_format: str = "default",
         nclasses: int | None = None,
+        validate_training_labels: bool = False,
         _allow_existing_output_path: bool = False,
         name: str | None = None,
         **additional_model_kwargs,
@@ -171,6 +176,7 @@ class EpochTrainer(TrainerProtocol):
                 multiclass classification. Labels must be integer indices in
                 ``range(nclasses)``. Required for multiclass classification
                 and invalid for other tasks. Defaults to None.
+            validate_training_labels (bool, optional): Whether or not to validate the class labels in the dataset before training
             name (str | None, optional): Experiment-name subdirectory appended
                 to ``output_path``. Defaults to None.
             **additional_model_kwargs: Additional named options preserved in
@@ -261,6 +267,7 @@ class EpochTrainer(TrainerProtocol):
         }
         self.task = task
         self.nclasses = nclasses
+        self.validate_training_labels = validate_training_labels
         self.output_path = Path(output_path)
         if name:
             self.output_path = self.output_path / name
@@ -332,7 +339,10 @@ class EpochTrainer(TrainerProtocol):
 
         # Regression needs to retain the target column dimension for losses
         # such as MSELoss. Classification expects a scalar label per sample.
-        options = {"squeeze_labels": self.task != "regression", **(kwargs or {})}
+        options = {
+            "squeeze_labels": self.task != "regression",
+            **(kwargs or {}),
+        }
         return TabularDataset(*(args or []), **options)
 
     def _build_metrics(self, specs: list[dict[str, Any]]) -> list[MetricSpec]:
@@ -719,7 +729,8 @@ class EpochTrainer(TrainerProtocol):
                 "Pass validation_data or configure a legacy validation dataset."
             )
 
-        self._validate_training_labels(train_data)
+        if self.validate_training_labels:
+            self._validate_training_labels(train_data)
         max_epochs = self.config["max_epochs"]
         completed_epochs = len(self.model.history)
         remaining_epochs = max_epochs - completed_epochs
@@ -836,7 +847,8 @@ class EpochTrainer(TrainerProtocol):
         y_pred = np.concatenate(y_pred_batches, 0)
         y_proba = np.concatenate(y_proba_batches, 0) if needs_proba else None
         y = np.concatenate(
-            [np.asarray(batch).reshape(len(batch), -1) for batch in y_batches], 0
+            [np.asarray(batch).reshape(len(batch), -1) for batch in y_batches],
+            0,
         )
         if y.shape[1] == 1:
             y = y[:, 0]

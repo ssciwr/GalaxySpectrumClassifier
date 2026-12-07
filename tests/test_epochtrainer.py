@@ -7,7 +7,11 @@ import pytest
 import torch
 import yaml
 from sklearn.metrics import accuracy_score, log_loss, roc_auc_score
-from skorch import NeuralNetBinaryClassifier, NeuralNetClassifier, NeuralNetRegressor
+from skorch import (
+    NeuralNetBinaryClassifier,
+    NeuralNetClassifier,
+    NeuralNetRegressor,
+)
 from skorch.callbacks import (
     Checkpoint,
     EarlyStopping,
@@ -129,7 +133,11 @@ def _in_memory_splits():
         torch.tensor([[-5.0], [5.0], [-4.0], [4.0], [-3.0], [3.0], [-2.0], [2.0]]),
         torch.tensor([0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]),
     )
-    return Subset(data, [3, 0, 1, 2]), Subset(data, [5, 4]), Subset(data, [7, 6])
+    return (
+        Subset(data, [3, 0, 1, 2]),
+        Subset(data, [5, 4]),
+        Subset(data, [7, 6]),
+    )
 
 
 def _trainer_kwargs(tmp_path, data_path, **overrides):
@@ -364,7 +372,13 @@ def test_epochtrainer_seeds_numpy_and_torch_global_rngs(tmp_path, create_data):
     ],
 )
 def test_epochtrainer_selects_net_and_default_metric_for_each_task(
-    tmp_path, create_data, task, expected_type, expected_metric, model_args, loss_type
+    tmp_path,
+    create_data,
+    task,
+    expected_type,
+    expected_metric,
+    model_args,
+    loss_type,
 ):
     # These coherent model/loss pairs make each constructor case meaningful;
     # they deliberately do not impose task-specific validation on callers.
@@ -846,6 +860,7 @@ def test_epochtrainer_rejects_transformed_labels_outside_nclasses(
             test_dataset_kwargs=dataset_kwargs,
             max_epochs=1,
             batch_size=1000,
+            validate_training_labels=True,
             nclasses=2,
         )
     )
@@ -1083,11 +1098,13 @@ def test_epochtrainer_load_snapshot_restores_independently_written_state(
         loaded.model.module_.state_dict(), trainer.model.module_.state_dict()
     )
     torch.testing.assert_close(
-        loaded.model.optimizer_.state_dict(), trainer.model.optimizer_.state_dict()
+        loaded.model.optimizer_.state_dict(),
+        trainer.model.optimizer_.state_dict(),
     )
     assert loaded.model.history == trainer.model.history
     np.testing.assert_array_equal(
-        loaded.model.predict(loaded.test_ds), trainer.model.predict(trainer.test_ds)
+        loaded.model.predict(loaded.test_ds),
+        trainer.model.predict(trainer.test_ds),
     )
 
 
@@ -1131,11 +1148,13 @@ def test_epochtrainer_save_and_load_snapshot_round_trip(tmp_path, create_data):
         loaded.model.module_.state_dict(), trainer.model.module_.state_dict()
     )
     torch.testing.assert_close(
-        loaded.model.optimizer_.state_dict(), trainer.model.optimizer_.state_dict()
+        loaded.model.optimizer_.state_dict(),
+        trainer.model.optimizer_.state_dict(),
     )
     assert loaded.model.history == trainer.model.history
     np.testing.assert_array_equal(
-        loaded.model.predict(loaded.test_ds), trainer.model.predict(trainer.test_ds)
+        loaded.model.predict(loaded.test_ds),
+        trainer.model.predict(trainer.test_ds),
     )
 
 
@@ -1246,7 +1265,8 @@ def test_epochtrainer_export_model_before_training(tmp_path, create_data):
     assert (export_path / "model.yaml").is_file()
     assert (export_path / "params.pt").is_file()
     module = load_type(trainer.config["model_type"])(
-        *(trainer.config["model_args"] or []), **(trainer.config["model_kwargs"] or {})
+        *(trainer.config["model_args"] or []),
+        **(trainer.config["model_kwargs"] or {}),
     )
     restored = type(trainer.model)(module, device=trainer.config["device"])
     restored.initialize()
