@@ -1,11 +1,8 @@
 """Train torch modules in batches over repeated epochs through skorch.
 
-:class:`EpochTrainer` owns its training, validation, and test dataset
-configuration, so unlike
-:class:`~GalaxySpectrumClassifier.simple_trainer.SimpleTrainer` its
-:meth:`~EpochTrainer.train` and :meth:`~EpochTrainer.evaluate` methods take no
-dataset argument. It adds callbacks, checkpointing, early stopping, and
-learning-rate scheduling on top of the shared trainer lifecycle.
+:class:`EpochTrainer` accepts dataset splits at training and evaluation
+time. It adds callbacks, checkpointing, early stopping, and learning-rate
+scheduling on top of the shared trainer lifecycle.
 """
 
 from .base import Trainable, TrainerProtocol
@@ -36,15 +33,16 @@ from collections.abc import Callable
 import yaml
 import numpy as np
 import torch
+from torch.utils.data import Dataset
 
 MetricSpec = dict[str, Callable[..., Any] | dict[str, Any] | bool]
 
 
 class EpochTrainer(TrainerProtocol):
-    """Train a neural model over repeated passes through configured datasets.
+    """Train a neural model over repeated passes through supplied datasets.
 
-    The trainer owns training, validation, and evaluation datasets, along with
-    model configuration, progress reporting, checkpointing, and metrics.
+    Legacy dataset configuration can supply default splits for training and
+    evaluation. Datasets passed to either method take precedence for that call.
     """
 
     def __init__(
@@ -88,7 +86,7 @@ class EpochTrainer(TrainerProtocol):
         name: str | None = None,
         **additional_model_kwargs,
     ):
-        """Configure datasets, model training, evaluation, and saved outputs.
+        """Configure model training, evaluation, saved outputs, and optional dataset defaults.
 
         Args:
             output_path (str): Base directory for snapshots and exports. The
@@ -105,7 +103,7 @@ class EpochTrainer(TrainerProtocol):
                 class.
             task (str): One of ``"binary-classification"``,
                 ``"multiclass-classification"``, or ``"regression"``.
-                For ``TabularDataset``, classification defaults to
+                For legacy dataset configuration, classification defaults to
                 ``squeeze_labels=True`` and regression defaults to
                 ``squeeze_labels=False``, keeping a single regression target
                 shaped ``(B, 1)``. An explicit ``squeeze_labels`` value in
@@ -138,17 +136,17 @@ class EpochTrainer(TrainerProtocol):
                 Additional callback declarations, each with ``type``
                 and optional ``args`` and ``kwargs``. Defaults to None.
             train_dataset_args (list[Any] | None, optional): Positional
-                arguments for the training dataset. Defaults to None.
+                arguments for the legacy training dataset. Defaults to None.
             train_dataset_kwargs (dict[str, Any] | None, optional): Named
-                arguments for the training dataset. Defaults to None.
+                arguments for the legacy training dataset. Defaults to None.
             val_dataset_args (list[Any] | None, optional): Positional arguments
                 for the validation dataset. Defaults to None.
             val_dataset_kwargs (dict[str, Any] | None, optional): Named
-                arguments for the validation dataset. Defaults to None.
+                arguments for the legacy validation dataset. Defaults to None.
             test_dataset_args (list[Any] | None, optional): Positional
-                arguments for the evaluation dataset. Defaults to None.
+                arguments for the legacy evaluation dataset. Defaults to None.
             test_dataset_kwargs (dict[str, Any] | None, optional): Named
-                arguments for the evaluation dataset. Defaults to None.
+                arguments for the legacy evaluation dataset. Defaults to None.
             train_loader_kwargs (dict[str, Any] | None, optional): Named
                 options controlling training-data batching. Defaults to None.
             val_loader_kwargs (dict[str, Any] | None, optional): Named options
@@ -274,36 +272,14 @@ class EpochTrainer(TrainerProtocol):
         np.random.seed(seed)
         torch.manual_seed(seed)
 
-        # build datasets
-        # Classification losses (BCEWithLogitsLoss, CrossEntropyLoss) require
-        # a 1-D target, so TabularDataset should squeeze a single label
-        # column down to that shape. Regression losses (e.g. MSELoss)
-        # instead need the target shape to match the model's own output
-        # shape (e.g. (n, 1) for a single regression target), so squeezing
-        # would silently break them via broadcasting.
-        squeeze_labels = task in ("binary-classification", "multiclass-classification")
-        self.train_ds = TabularDataset(
-            *(train_dataset_args or []),
-            **{
-                "squeeze_labels": squeeze_labels,
-                **(train_dataset_kwargs or {}),
-            },
+        self.train_ds: Dataset | None = self._build_legacy_dataset(
+            train_dataset_args, train_dataset_kwargs
         )
-
-        self.val_ds = TabularDataset(
-            *(val_dataset_args or []),
-            **{
-                "squeeze_labels": squeeze_labels,
-                **(val_dataset_kwargs or {}),
-            },
+        self.val_ds: Dataset | None = self._build_legacy_dataset(
+            val_dataset_args, val_dataset_kwargs
         )
-
-        self.test_ds = TabularDataset(
-            *(test_dataset_args or []),
-            **{
-                "squeeze_labels": squeeze_labels,
-                **(test_dataset_kwargs or {}),
-            },
+        self.test_ds: Dataset | None = self._build_legacy_dataset(
+            test_dataset_args, test_dataset_kwargs
         )
 
         # Metrics come first: _build_callbacks turns each one into an
@@ -339,11 +315,25 @@ class EpochTrainer(TrainerProtocol):
             max_epochs=max_epochs,
             batch_size=batch_size,
             device=device,
-            train_split=predefined_split(self.val_ds),
+            train_split=(
+                predefined_split(self.val_ds) if self.val_ds is not None else None
+            ),
             callbacks=self.callbacks,
             nclasses=nclasses,
         )
         self.model.initialize()
+
+    def _build_legacy_dataset(
+        self, args: list[Any] | None, kwargs: dict[str, Any] | None
+    ) -> TabularDataset | None:
+        """Build a default split from legacy constructor settings if supplied."""
+        if args is None and kwargs is None:
+            return None
+
+        # Regression needs to retain the target column dimension for losses
+        # such as MSELoss. Classification expects a scalar label per sample.
+        options = {"squeeze_labels": self.task != "regression", **(kwargs or {})}
+        return TabularDataset(*(args or []), **options)
 
     def _build_metrics(self, specs: list[dict[str, Any]]) -> list[MetricSpec]:
         """Validate and resolve configured metric declarations.
@@ -668,14 +658,14 @@ class EpochTrainer(TrainerProtocol):
 
         return net
 
-    def _validate_training_labels(self) -> None:
+    def _validate_training_labels(self, data: Dataset) -> None:
         """Validate the encoded classification labels before fitting."""
         if self.task == "regression":
             return
 
-        labels = np.asarray([to_numpy(target) for _, target in self.train_ds]).reshape(
-            -1
-        )
+        labels = np.asarray(
+            [to_numpy(data[index][1]) for index in range(len(data))]
+        ).reshape(-1)
         try:
             numeric = labels.astype(np.float64)
         except (TypeError, ValueError) as error:
@@ -696,16 +686,40 @@ class EpochTrainer(TrainerProtocol):
                 f"multiclass class indices must be between 0 and {self.nclasses - 1}"
             )
 
-    def train(self) -> Trainable:
-        """Fit the model using its configured training and validation datasets.
+    def train(
+        self,
+        train_data: Dataset | None = None,
+        validation_data: Dataset | None = None,
+    ) -> Trainable:
+        """Fit for the remaining epochs using the supplied datasets.
+
+        Args:
+            train_data (Dataset | None, optional): Training samples and
+                targets. Defaults to the legacy training split if configured.
+            validation_data (Dataset | None, optional): Samples and targets
+                used for validation each epoch. Defaults to the legacy
+                validation split if configured.
 
         Returns:
-            Any: The underlying fitting operation's result.
+            Trainable: The fitted model.
 
         Raises:
-            ValueError: If training samples are incompatible with the model.
+            ValueError: If either split is missing or training labels are
+                incompatible with the configured task.
         """
-        self._validate_training_labels()
+        if train_data is None:
+            train_data = self.train_ds
+        if train_data is None:
+            raise ValueError("Pass train_data or configure a legacy training dataset.")
+
+        if validation_data is None:
+            validation_data = self.val_ds
+        if validation_data is None:
+            raise ValueError(
+                "Pass validation_data or configure a legacy validation dataset."
+            )
+
+        self._validate_training_labels(train_data)
         max_epochs = self.config["max_epochs"]
         completed_epochs = len(self.model.history)
         remaining_epochs = max_epochs - completed_epochs
@@ -713,23 +727,42 @@ class EpochTrainer(TrainerProtocol):
             return self.model
 
         configured_max_epochs = self.model.max_epochs
-        self.model.set_params(max_epochs=remaining_epochs)
+        configured_split = self.model.train_split
+        # Bind validation for this call so explicit datasets do not become
+        # defaults or keep a reference after training completes.
+        self.model.set_params(
+            max_epochs=remaining_epochs,
+            train_split=predefined_split(validation_data),
+        )
         try:
-            self.model.fit(self.train_ds, y=None)
+            self.model.fit(train_data, y=None)
         finally:
-            self.model.set_params(max_epochs=configured_max_epochs)
+            self.model.set_params(
+                max_epochs=configured_max_epochs, train_split=configured_split
+            )
         return self.model
 
-    def evaluate(self) -> Any:
-        """Evaluate the current model using its configured evaluation dataset.
+    def evaluate(self, data: Dataset | None = None) -> dict[str, float]:
+        """Evaluate the current model against the supplied dataset.
+
+        Args:
+            data (Dataset | None, optional): Samples and targets to score.
+                Defaults to the legacy evaluation split if configured.
 
         Returns:
             dict[str, float]: Mapping from configured metric names to scores.
 
         Raises:
-            ValueError: If a probability-based metric is incompatible with the
-                configured task or the model's probability output.
+            ValueError: If the evaluation dataset is missing or a probability
+                metric is incompatible with the task or the model output.
         """
+        if data is None:
+            data = self.test_ds
+        if data is None:
+            raise ValueError(
+                "Pass an evaluation dataset or configure a legacy default."
+            )
+
         needs_proba = any(metric["needs_proba"] for metric in self.metrics)
         if needs_proba and self.task == "regression":
             raise ValueError(
@@ -737,7 +770,7 @@ class EpochTrainer(TrainerProtocol):
                 "task='regression' has no predict_proba output."
             )
 
-        y_pred, y_proba, y = self._predict_eval_dataset()
+        y_pred, y_proba, y = self._predict_eval_dataset(data)
 
         if needs_proba:
             if self.task == "binary-classification":
@@ -764,16 +797,18 @@ class EpochTrainer(TrainerProtocol):
 
         return results
 
-    def _predict_eval_dataset(self) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
+    def _predict_eval_dataset(
+        self, data: Dataset
+    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
         """Predict evaluation samples while keeping each batch's labels aligned."""
         if not hasattr(self.model, "get_iterator"):
             # Test doubles and sklearn-like stand-ins can still use the simpler
             # public API; real skorch nets take the single-pass path below.
-            y_pred = self.model.predict(self.test_ds)
+            y_pred = self.model.predict(data)
             y_proba = None
             if any(metric["needs_proba"] for metric in self.metrics):
-                y_proba = self.model.predict_proba(self.test_ds)
-            y = np.array([y for _, y in self.test_ds])
+                y_proba = self.model.predict_proba(data)
+            y = np.array([data[index][1] for index in range(len(data))])
             return y_pred, y_proba, y
 
         nonlin = self.model._get_predict_nonlinearity()
@@ -781,7 +816,7 @@ class EpochTrainer(TrainerProtocol):
         y_proba_batches = []
         y_batches = []
         needs_proba = any(metric["needs_proba"] for metric in self.metrics)
-        for batch in self.model.get_iterator(self.test_ds, training=False):
+        for batch in self.model.get_iterator(data, training=False):
             _, batch_y = unpack_data(batch)
             batch_pred = self.model.evaluation_step(batch, training=False)
             batch_pred = batch_pred[0] if isinstance(batch_pred, tuple) else batch_pred

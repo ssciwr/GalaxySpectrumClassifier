@@ -17,6 +17,7 @@ from sklearn.metrics import (
     mean_squared_error,
     roc_auc_score,
 )
+from torch.utils.data import Subset, TensorDataset
 from GalaxySpectrumClassifier import SimpleTrainer, to_xy
 
 
@@ -281,6 +282,22 @@ def test_simple_trainer_from_config(tmp_path):
     assert isinstance(trainer.model, RandomForestClassifier)
     assert trainer.model.n_estimators == 10
     assert trainer.model.random_state == 42
+
+
+def test_simple_trainer_trains_and_evaluates_caller_supplied_subsets(tmp_path):
+    trainer = SimpleTrainer(
+        output_path=str(tmp_path / "training"),
+        model_type="sklearn.tree.DecisionTreeClassifier",
+        model_kwargs={"random_state": 42},
+    )
+    data = TensorDataset(
+        torch.tensor([[-5.0], [5.0], [-4.0], [4.0], [-3.0], [3.0], [-2.0], [2.0]]),
+        torch.tensor([0, 1, 0, 1, 0, 1, 0, 1]),
+    )
+
+    trainer.train(Subset(data, [3, 0, 1, 2]), validation_data=Subset(data, [5, 4]))
+
+    assert trainer.evaluate(Subset(data, [7, 6])) == {"accuracy_score": 1.0}
 
 
 def test_simple_trainer_fit_minimal(random_forest_model, synthetic_dataset, tmp_path):

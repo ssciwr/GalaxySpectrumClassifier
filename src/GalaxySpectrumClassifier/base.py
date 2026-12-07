@@ -116,12 +116,14 @@ class TrainerProtocol(Configurable, Protocol):
         train_data: torch.utils.data.Dataset,
         validation_data: torch.utils.data.Dataset | None = None,
     ) -> Any:
-        """Train a model on a dataset and optionally use validation data.
+        """Train a model using dataset splits supplied by the caller.
 
         Args:
             train_data (torch.utils.data.Dataset): Samples used to fit the model.
             validation_data (torch.utils.data.Dataset | None, optional): Samples used
-                to monitor or assess fitting when supported. Defaults to None.
+                to monitor or assess fitting. Trainers that validate each
+                epoch may require this split when no default is configured.
+                Defaults to None.
 
         Returns:
             Any: The fitted model or an implementation-defined training result.
@@ -129,7 +131,7 @@ class TrainerProtocol(Configurable, Protocol):
         ...
 
     def evaluate(self, data: torch.utils.data.Dataset) -> Any:
-        """Evaluate the current model against a dataset.
+        """Evaluate the current model against a dataset supplied by the caller.
 
         Args:
             data (torch.utils.data.Dataset): Samples and targets to evaluate.
