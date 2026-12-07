@@ -286,7 +286,7 @@ class EpochTrainer(TrainerProtocol):
             *(train_dataset_args or []),
             **{
                 "squeeze_labels": squeeze_labels,
-                **resolve_type_kwargs(train_dataset_kwargs or {}),
+                **(train_dataset_kwargs or {}),
             },
         )
 
@@ -294,7 +294,7 @@ class EpochTrainer(TrainerProtocol):
             *(val_dataset_args or []),
             **{
                 "squeeze_labels": squeeze_labels,
-                **resolve_type_kwargs(val_dataset_kwargs or {}),
+                **(val_dataset_kwargs or {}),
             },
         )
 
@@ -302,7 +302,7 @@ class EpochTrainer(TrainerProtocol):
             *(test_dataset_args or []),
             **{
                 "squeeze_labels": squeeze_labels,
-                **resolve_type_kwargs(test_dataset_kwargs or {}),
+                **(test_dataset_kwargs or {}),
             },
         )
 

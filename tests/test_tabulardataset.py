@@ -180,6 +180,83 @@ def test_tabulardataset_creation_filter_map_cache(data_dir, tmp_path):
     assert all(Path(f["filename"]).exists() for f in ds.backend.cache_files)
 
 
+@pytest.mark.parametrize(
+    ("pre_filter", "pre_transform"),
+    [
+        (_keep_source_zero, "test_tabulardataset._double_a"),
+        ("test_tabulardataset._keep_source_zero", _double_a),
+    ],
+    ids=["callable-filter", "callable-map"],
+)
+def test_tabulardataset_accepts_callable_preprocessing_hooks(
+    data_dir, tmp_path, pre_filter, pre_transform
+):
+    """Callables and import paths can be mixed in one preprocessing pipeline."""
+    dataset = TabularDataset(
+        str(data_dir),
+        pre_filter=pre_filter,
+        pre_transform=pre_transform,
+        label_columns="source",
+        hf_dataset_kwargs=_hf_kwargs(tmp_path),
+    )
+
+    features, labels = to_xy(dataset)
+    np.testing.assert_array_equal(features, [[2, 10], [6, 30], [10, 50]])
+    np.testing.assert_array_equal(labels, [0, 0, 0])
+
+
+def test_epochtrainer_applies_dataset_preprocessing_from_import_paths(
+    data_dir, tmp_path, monkeypatch
+):
+    """Each trainer dataset applies its hooks and accepts a dotted directory."""
+    dotted_dir = tmp_path / "sample.v1"
+    data_dir.rename(dotted_dir)
+    monkeypatch.chdir(tmp_path)
+    dataset_kwargs = {
+        "path": dotted_dir.name,
+        "label_columns": "source",
+        "hf_dataset_kwargs": _hf_kwargs(tmp_path),
+    }
+    filter_path = "test_tabulardataset._keep_source_zero"
+    map_path = "test_tabulardataset._double_a"
+    trainer = EpochTrainer.from_config(
+        {
+            "output_path": str(tmp_path / "training"),
+            "max_epochs": 1,
+            "batch_size": 2,
+            "model_type": "torch.nn.Linear",
+            "model_args": [2, 1],
+            "loss_type": "torch.nn.BCEWithLogitsLoss",
+            "optimizer_type": "torch.optim.SGD",
+            "task": "binary-classification",
+            "progressbar": False,
+            "train_dataset_kwargs": {**dataset_kwargs, "pre_filter": filter_path},
+            "val_dataset_kwargs": {**dataset_kwargs, "pre_transform": map_path},
+            "test_dataset_kwargs": {
+                **dataset_kwargs,
+                "pre_filter": filter_path,
+                "pre_transform": map_path,
+                "transform": {"type": "test_tabulardataset._float_source"},
+            },
+        }
+    )
+
+    train_features, train_labels = to_xy(trainer.train_ds)
+    np.testing.assert_array_equal(train_features, [[1, 10], [3, 30], [5, 50]])
+    np.testing.assert_array_equal(train_labels, [0, 0, 0])
+
+    val_features, val_labels = to_xy(trainer.val_ds)
+    np.testing.assert_array_equal(
+        val_features, [[2, 10], [4, 20], [6, 30], [8, 40], [10, 50], [12, 60]]
+    )
+    np.testing.assert_array_equal(val_labels, [0, 1, 0, 1, 0, 1])
+
+    test_features, test_labels = to_xy(trainer.test_ds)
+    np.testing.assert_array_equal(test_features, [[2, 10], [6, 30], [10, 50]])
+    np.testing.assert_array_equal(test_labels, [0, 0, 0])
+    assert np.issubdtype(test_labels.dtype, np.floating)
+
+
 def test_tabulardataset_creation_filter_map_does_not_rerun(data_dir, tmp_path):
     def build():
         return TabularDataset(
