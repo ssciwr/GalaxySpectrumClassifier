@@ -18,6 +18,8 @@ from skorch.callbacks import (
     TrainEndCheckpoint,
 )
 
+from torch.utils.data import Subset, TensorDataset
+
 from GalaxySpectrumClassifier.data import TabularDataset
 from GalaxySpectrumClassifier.epoch_trainer import EpochTrainer
 from GalaxySpectrumClassifier.utils import load_type
@@ -92,6 +94,42 @@ class _CountingDataset:
     def __getitem__(self, idx):
         self.getitem_calls += 1
         return self.dataset[idx]
+
+
+class _SignedLogit(torch.nn.Module):
+    """Produce positive logits for positive features with a trainable scale."""
+
+    def __init__(self):
+        super().__init__()
+        self.scale = torch.nn.Parameter(torch.tensor(1.0))
+
+    def forward(self, features):
+        return features[:, :1] * self.scale
+
+
+def _in_memory_epoch_trainer(tmp_path):
+    """Create an epoch trainer from model configuration alone."""
+    return EpochTrainer.from_config(
+        {
+            "output_path": str(tmp_path / "training"),
+            "max_epochs": 1,
+            "batch_size": 2,
+            "model_type": "test_epochtrainer._SignedLogit",
+            "loss_type": "torch.nn.BCEWithLogitsLoss",
+            "optimizer_type": "torch.optim.SGD",
+            "task": "binary-classification",
+            "progressbar": False,
+        }
+    )
+
+
+def _in_memory_splits():
+    """Create independently ordered training, validation, and test subsets."""
+    data = TensorDataset(
+        torch.tensor([[-5.0], [5.0], [-4.0], [4.0], [-3.0], [3.0], [-2.0], [2.0]]),
+        torch.tensor([0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]),
+    )
+    return Subset(data, [3, 0, 1, 2]), Subset(data, [5, 4]), Subset(data, [7, 6])
 
 
 def _trainer_kwargs(tmp_path, data_path, **overrides):
@@ -548,6 +586,71 @@ def test_epochtrainer_rejects_metric_args(tmp_path, create_data):
 def test_epochtrainer_rejects_duplicate_metric_names(tmp_path, create_data, metrics):
     with pytest.raises(ValueError, match="Duplicate metric name"):
         EpochTrainer(**_trainer_kwargs(tmp_path, create_data, metrics=metrics))
+
+
+def test_epochtrainer_trains_and_evaluates_caller_supplied_subsets(tmp_path):
+    trainer = _in_memory_epoch_trainer(tmp_path)
+    train_data, validation_data, test_data = _in_memory_splits()
+
+    model = trainer.train(train_data, validation_data=validation_data)
+
+    assert model.history[-1, "train_batch_count"] == 2
+    assert model.history[-1, "valid_batch_count"] == 1
+    assert model.history[-1, "accuracy_score"] == 1.0
+    assert trainer.evaluate(test_data) == {"accuracy_score": 1.0}
+
+
+def test_epochtrainer_requires_datasets_without_legacy_defaults(tmp_path):
+    trainer = _in_memory_epoch_trainer(tmp_path)
+    train_data, _, _ = _in_memory_splits()
+
+    with pytest.raises(ValueError, match="train_data|training data"):
+        trainer.train()
+    with pytest.raises(ValueError, match="validation"):
+        trainer.train(train_data)
+    with pytest.raises(ValueError, match="evaluation|test_data"):
+        trainer.evaluate()
+
+
+def test_epochtrainer_explicit_splits_override_legacy_defaults(tmp_path, create_data):
+    trainer = EpochTrainer(
+        **_trainer_kwargs(
+            tmp_path,
+            create_data,
+            max_epochs=1,
+            batch_size=2,
+            model_type="test_epochtrainer._SignedLogit",
+            model_args=None,
+        )
+    )
+    train_data, validation_data, test_data = _in_memory_splits()
+
+    model = trainer.train(train_data, validation_data=validation_data)
+
+    assert model.history[-1, "train_batch_count"] == 2
+    assert model.history[-1, "valid_batch_count"] == 1
+    assert trainer.evaluate(test_data) == {"accuracy_score": 1.0}
+
+
+def test_epochtrainer_resumes_snapshot_with_resupplied_datasets(tmp_path):
+    trainer = _in_memory_epoch_trainer(tmp_path)
+    train_data, validation_data, test_data = _in_memory_splits()
+    model = trainer.train(train_data, validation_data=validation_data)
+    first_epoch = deepcopy(model.history[0])
+    trainer.save_snapshot("resume")
+    snapshot = trainer.output_path / "resume"
+    config_path = snapshot / "config.yaml"
+    config = yaml.safe_load(config_path.read_text())
+    config["max_epochs"] = 2
+    config_path.write_text(yaml.safe_dump(config))
+
+    restored = EpochTrainer.load_snapshot(snapshot)
+    resumed_model = restored.train(train_data, validation_data=validation_data)
+    restored.train(train_data, validation_data=validation_data)
+
+    assert len(resumed_model.history) == 2
+    assert resumed_model.history[0] == first_epoch
+    assert restored.evaluate(test_data) == {"accuracy_score": 1.0}
 
 
 def test_epochtrainer_train_fits_constructor_datasets(tmp_path, create_data):
