@@ -49,7 +49,6 @@ docs = [
     "sphinx_mdinclude",
     "sphinx_rtd_theme",
 ]
-train = ["dvc", "dvclive"]
 vscode = ["ipykernel", "ipywidgets"]
 
 
