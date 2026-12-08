@@ -2,13 +2,20 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 from sklearn.base import clone
 from sklearn.metrics import balanced_accuracy_score
 from sklearn.model_selection import cross_validate
 from sklearn.pipeline import Pipeline
 
 from GalaxySpectrumClassifier import TabularDataset
-from GalaxySpectrumClassifier.eval import BPTClassifier, bpt_features, kewley_2001
+from GalaxySpectrumClassifier.eval import (
+    BPTClassifier,
+    bpt_features,
+    kauffmann_2003,
+    kewley_2001,
+    schawinski_2007,
+)
 
 
 def test_bpt_baseline_scores_held_out_rows_in_a_sklearn_pipeline():
@@ -90,7 +97,6 @@ def test_dataset_predictions_align_with_source_and_mark_abstentions(tmp_path):
 
 def test_classical_bpt_boundaries_reproduce_the_published_curves():
     """Check the demarcation values and the domain of each curved boundary."""
-    from GalaxySpectrumClassifier.eval import kauffmann_2003, schawinski_2007
 
     x = np.array([-1.0, -0.5, 0.05, 0.47, 0.5])
     np.testing.assert_allclose(
@@ -105,3 +111,37 @@ def test_classical_bpt_boundaries_reproduce_the_published_curves():
         schawinski_2007(x),
         [-0.6, -0.075, 0.5025, 0.9435, 0.975],
     )
+
+
+def test_schawinski_classifier_only_labels_rows_on_the_agn_side(tmp_path):
+    """Classify eligible Seyferts and LINERs and abstain for other rows."""
+    csv_path = tmp_path / "spectra.csv"
+    csv_path.write_text(
+        "NII_6584,Halpha_6563,OIII_5007,Hbeta_4861\n"
+        "2,1,1,1\n"
+        "2,1,10,1\n"
+        "2,1,0.001,1\n"
+        "10,1,10,1\n"
+    )
+    dataset = TabularDataset(
+        hf_dataset_kwargs={
+            "data_files": str(csv_path),
+            "cache_dir": str(tmp_path / "hf_cache"),
+        },
+    )
+    classifier = BPTClassifier(
+        schawinski_2007, below="LINER", above="Seyfert", eligible_above=kewley_2001
+    )
+
+    predictions = classifier.predict_dataset(dataset)
+
+    assert predictions.notna().tolist() == [True, True, False, False]
+    assert predictions.dropna().tolist() == ["LINER", "Seyfert"]
+
+    coordinates = bpt_features(dataset)
+    classifier.fit(coordinates[:2], ["LINER", "Seyfert"])
+    np.testing.assert_array_equal(
+        classifier.predict(coordinates[:2]), ["LINER", "Seyfert"]
+    )
+    with pytest.raises(ValueError, match="outside"):
+        classifier.predict(coordinates)

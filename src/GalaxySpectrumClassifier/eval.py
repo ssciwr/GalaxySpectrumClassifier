@@ -112,6 +112,10 @@ class BPTClassifier(ClassifierMixin, BaseEstimator):
             the decision threshold in log10([O III] / H-beta).
         below: Label assigned on or below the curve.
         above: Label assigned above the curve.
+        eligible_above: Optional second boundary on the same axes. A row is
+            eligible when it lies strictly above this boundary and the
+            boundary is finite. Use kewley_2001 to restrict the
+            Schawinski divider to the AGN region.
     """
 
     def __init__(
@@ -120,10 +124,12 @@ class BPTClassifier(ClassifierMixin, BaseEstimator):
         *,
         below: str | int,
         above: str | int,
+        eligible_above: Callable[[NDArray[np.float64]], ArrayLike] | None = None,
     ) -> None:
         self.boundary = boundary
         self.below = below
         self.above = above
+        self.eligible_above = eligible_above
 
     def fit(self, X: ArrayLike, y: ArrayLike) -> "BPTClassifier":
         """Validate the coordinate and label schema for scikit-learn callers.
@@ -165,13 +171,15 @@ class BPTClassifier(ClassifierMixin, BaseEstimator):
 
         Raises:
             ValueError: If any coordinate is invalid or outside the
-                selected boundary's domain.
+                classifier's eligible region.
         """
         check_is_fitted(self, "classes_")
         X = validate_data(self, X, reset=False, dtype=np.float64)
         rows, labels = self._classify_coordinates(X)
         if len(rows) != len(X):
-            raise ValueError("BPT coordinates fall outside the boundary's domain.")
+            raise ValueError(
+                "BPT coordinates fall outside the classifier's eligible region."
+            )
         return labels
 
     def predict_dataset(
@@ -189,7 +197,7 @@ class BPTClassifier(ClassifierMixin, BaseEstimator):
 
         Returns:
             A Series in dataset row order. Invalid fluxes and coordinates
-            outside the boundary's domain have missing predictions.
+            outside the classifier's eligible region have missing predictions.
 
         This method applies the fixed boundary directly and can be called
         before fitting the scikit-learn interface.
@@ -215,5 +223,10 @@ class BPTClassifier(ClassifierMixin, BaseEstimator):
             np.asarray(self.boundary(x), dtype=np.float64), x.shape
         )
         eligible = np.isfinite(threshold)
+        if self.eligible_above is not None:
+            lower_bound = np.broadcast_to(
+                np.asarray(self.eligible_above(x), dtype=np.float64), x.shape
+            )
+            eligible &= np.isfinite(lower_bound) & (y > lower_bound)
         labels = np.where(y[eligible] <= threshold[eligible], self.below, self.above)
         return rows[eligible], labels
