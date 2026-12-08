@@ -71,7 +71,7 @@ executed during the build. To require a warning-free build when reviewing
 documentation changes, add `-W`:
 
 ```sh
-python -m sphinx -W -M html doc doc/build
+python -m sphinx -M html doc doc/build -W
 ```
 
 ## Usage overview
@@ -166,6 +166,24 @@ floating-point labels with one scalar per sample. For an MSE regression model
 with output shaped `(batch_size, 1)`, use `squeeze_labels=False` to keep the target
 column dimension. See the [epoch trainer notebook](notebooks/epochtrainer_examples.ipynb).
 
+#### Arrow batches for epoch training
+
+Enable direct Arrow gathering in the trainer configuration and call
+`set_format()` on the underlying `TabularDataset` to select Torch formatting.
+
+```yaml
+trainer:
+  train_loader_kwargs:
+    prebatch_arrow: true
+```
+
+For eligible `TabularDataset` inputs, including PyTorch `Subset` splits, the
+trainer gathers the selected rows and columns as one `(X, y)` pair per batch.
+The existing batch sampler controls batch size, shuffle order, and `drop_last`.
+The standard loader is the default and handles validation, prediction, and
+ineligible training inputs such as lazy transforms and Hugging Face indexed
+views.
+
 ### Tabular datasets
 
 `TabularDataset` treats each row in a directory of tabular files as one sample.
@@ -193,14 +211,24 @@ dataset = TabularDataset(
 features, target = dataset[0]
 ```
 
-`hf_dataset_kwargs` is forwarded to `datasets.load_dataset`, so it can also set
-options such as `cache_dir`. Optional `pre_filter` and `pre_transform` hooks are
-applied through Hugging Face Datasets' `filter` and `map`, respectively. Their
-results follow Hugging Face's fingerprinting and cache behavior rather than a
-separate preprocessing cache owned by this package. `transform` is installed with
-`with_transform` and runs lazily when rows are retrieved; it does not rewrite the
-stored dataset. Hooks may be callables or dotted import paths, and their respective
-`*_kwargs` dictionaries are forwarded to the Hugging Face operation.
+`label_columns` names the targets in the order they appear in `y`.
+`feature_columns` is a read-only property derived from Hugging Face's selected
+column order, excluding the targets. Use `dataset.set_format(columns=[...])` to
+choose and order features. It includes the labels automatically.
+`dataset.reset_format()` restores all feature columns and Torch formatting.
+
+`hf_dataset_kwargs` is forwarded to `datasets.load_dataset`. Set `cache_dir` to
+choose the Arrow cache location and `keep_in_memory=False` to use memory mapping
+for out-of-core access. `keep_in_memory=True` loads the backing table into RAM.
+Training uses indexed datasets with `streaming=False`.
+
+Hugging Face applies `pre_filter` and `pre_transform` through `filter` and `map`
+and manages their caches. A lazy `transform` runs when rows are retrieved.
+Use `transform_kwargs["columns"]` to select its inputs. For a dataset with a
+lazy transform, `feature_columns` describes those inputs. The returned keys
+determine which features go into the actual batch. Hooks may be callables or
+dotted import paths, and their respective `*_kwargs` dictionaries are forwarded
+to the Hugging Face operation.
 
 ### Torch, sklearn, and skorch
 

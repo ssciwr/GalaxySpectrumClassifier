@@ -5,6 +5,7 @@ time. It adds callbacks, checkpointing, early stopping, and learning-rate
 scheduling on top of the shared trainer lifecycle.
 """
 
+from ._arrow_loading import _make_training_loader
 from .base import Trainable, TrainerProtocol
 from .data import TabularDataset
 from .utils import (
@@ -153,7 +154,13 @@ class EpochTrainer(TrainerProtocol):
             test_dataset_kwargs (dict[str, Any] | None, optional): Named
                 arguments for the legacy evaluation dataset. Defaults to None.
             train_loader_kwargs (dict[str, Any] | None, optional): Named
-                options controlling training-data batching. Defaults to None.
+                options controlling training-data batching. Set
+                ``prebatch_arrow=True`` to gather tensor batches directly
+                from torch-formatted Arrow datasets with scalar numeric or
+                boolean columns. The standard loader handles indexed views,
+                active transforms, custom collation, custom batch samplers,
+                worker initialization hooks, and out-of-order workers.
+                Defaults to None.
             val_loader_kwargs (dict[str, Any] | None, optional): Named options
                 controlling validation-data batching. ``shuffle=True`` is not
                 supported because evaluation metrics require prediction order
@@ -582,7 +589,9 @@ class EpochTrainer(TrainerProtocol):
             optimizer_kwargs (dict[str, Any] | None, optional): Named optimizer
                 options. Defaults to None.
             train_loader_kwargs (dict[str, Any] | None, optional): Named
-                training-batching options. Defaults to None.
+                training-batching options, including the ``prebatch_arrow``
+                opt-in for supported torch-formatted Arrow datasets.
+                Defaults to None.
             val_loader_kwargs (dict[str, Any] | None, optional): Named
                 validation-batching options. Defaults to None.
             max_epochs (int | None, optional): Maximum training passes.
@@ -633,8 +642,10 @@ class EpochTrainer(TrainerProtocol):
         for k, kwg in resolve_type_kwargs(optimizer_kwargs or {}).items():
             optim_kwargs[f"optimizer__{k}"] = kwg
 
+        train_options = dict(train_loader_kwargs or {})
+        prebatch_arrow = train_options.pop("prebatch_arrow", False)
         iterator_train_kwargs = {}
-        for k, kwg in resolve_type_kwargs(train_loader_kwargs or {}).items():
+        for k, kwg in resolve_type_kwargs(train_options).items():
             iterator_train_kwargs[f"iterator_train__{k}"] = kwg
 
         iterator_val_kwargs = {}
@@ -644,6 +655,8 @@ class EpochTrainer(TrainerProtocol):
         model_t = load_type(type)
         module = model_t(*(args or []), **(resolve_type_kwargs(kwargs or {})))
         skorch_kwargs = {}
+        if prebatch_arrow:
+            skorch_kwargs["iterator_train"] = _make_training_loader
         if self.task == "multiclass-classification":
             skorch_kwargs["classes"] = range(nclasses)
 
