@@ -3,10 +3,53 @@
 from collections.abc import Callable
 
 import numpy as np
+import pandas as pd
 from numpy.typing import ArrayLike, NDArray
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils.multiclass import unique_labels
 from sklearn.utils.validation import check_is_fitted, validate_data
+
+
+from .data import TabularDataset
+
+
+def bpt_features(
+    dataset: TabularDataset,
+    *,
+    flux_columns: tuple[str, str, str, str] | None = None,
+) -> NDArray[np.float64]:
+    """Extract row-aligned [N II] BPT coordinates from stored flux columns.
+
+    Args:
+        dataset: Input dataset. Reads stored values after preprocessing and
+            before lazy transforms or tensor formatting.
+        flux_columns: Names of the [N II] 6584, H-alpha, [O III] 5007 and
+            H-beta columns, in that order. Defaults to NII_6584,
+            Halpha_6563, OIII_5007 and Hbeta_4861.
+
+    Returns:
+        Two columns in input row order, log10([N II] / H-alpha) and
+        log10([O III] / H-beta). Rows with missing, nonfinite or
+        nonpositive fluxes have NaN in both columns.
+
+    Raises:
+        ValueError: If the column names are invalid or the fluxes are nonnumeric.
+    """
+    if flux_columns is None:
+        flux_columns = ("NII_6584", "Halpha_6563", "OIII_5007", "Hbeta_4861")
+    if len(flux_columns) != 4:
+        raise ValueError("BPT coordinates require four flux column names.")
+    columns = list(flux_columns)
+    flux_table = dataset.backend.select_columns(list(dict.fromkeys(columns)))
+    fluxes = flux_table.with_format("pandas")[:][columns].to_numpy(
+        dtype=np.float64, na_value=np.nan
+    )
+    valid = (np.isfinite(fluxes) & (fluxes > 0)).all(axis=1)
+    coordinates = np.full((len(fluxes), 2), np.nan)
+    # Subtract logs so finite positive fluxes cannot overflow the ratio.
+    log_fluxes = np.log10(fluxes[valid])
+    coordinates[valid] = log_fluxes[:, ::2] - log_fluxes[:, 1::2]
+    return coordinates
 
 
 def kewley_2001(x: ArrayLike) -> NDArray[np.float64]:
@@ -91,9 +134,51 @@ class BPTClassifier(ClassifierMixin, BaseEstimator):
         """
         check_is_fitted(self, "classes_")
         X = validate_data(self, X, reset=False, dtype=np.float64)
-        threshold = np.broadcast_to(
-            np.asarray(self.boundary(X[:, 0]), dtype=np.float64), (len(X),)
-        )
-        if not np.isfinite(threshold).all():
+        rows, labels = self._classify_coordinates(X)
+        if len(rows) != len(X):
             raise ValueError("BPT coordinates fall outside the boundary's domain.")
-        return np.where(X[:, 1] <= threshold, self.below, self.above)
+        return labels
+
+    def predict_dataset(
+        self,
+        dataset: TabularDataset,
+        *,
+        flux_columns: tuple[str, str, str, str] | None = None,
+    ) -> pd.Series:
+        """Classify a dataset while retaining rows where the rule abstains.
+
+        Args:
+            dataset: Input dataset containing the four emission-line fluxes.
+            flux_columns: Optional names of the four columns in the order
+                accepted by bpt_features.
+
+        Returns:
+            A Series in dataset row order. Invalid fluxes and coordinates
+            outside the boundary's domain have missing predictions.
+
+        This method applies the fixed boundary directly and can be called
+        before fitting the scikit-learn interface.
+        """
+        coordinates = bpt_features(dataset, flux_columns=flux_columns)
+        rows, labels = self._classify_coordinates(coordinates)
+        predictions = pd.Series(
+            pd.NA, index=pd.RangeIndex(len(coordinates)), dtype=object
+        )
+        predictions.iloc[rows] = labels
+        return predictions.convert_dtypes()
+
+    def _classify_coordinates(
+        self, coordinates: NDArray[np.float64]
+    ) -> tuple[NDArray[np.intp], NDArray]:
+        """Return the input positions and class labels for eligible coordinates."""
+        rows = np.flatnonzero(np.isfinite(coordinates).all(axis=1))
+        if rows.size == 0:
+            return rows, np.asarray([self.below, self.above])[:0]
+
+        x, y = coordinates[rows].T
+        threshold = np.broadcast_to(
+            np.asarray(self.boundary(x), dtype=np.float64), x.shape
+        )
+        eligible = np.isfinite(threshold)
+        labels = np.where(y[eligible] <= threshold[eligible], self.below, self.above)
+        return rows[eligible], labels
