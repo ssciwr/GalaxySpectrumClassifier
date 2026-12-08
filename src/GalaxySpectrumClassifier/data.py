@@ -5,13 +5,17 @@ label tensors, so any format that library can read is available to the
 trainers.
 """
 
-from copy import deepcopy
 import glob
 from collections.abc import Callable, Sequence
+from copy import deepcopy
 from typing import Any
 
 import datasets
+import numpy as np
+import pyarrow as pa
 import torch.utils.data
+from datasets.formatting import get_formatter
+
 from .utils import load_type
 
 
@@ -184,20 +188,6 @@ class TabularDataset(torch.utils.data.Dataset):
         # the split thing is built into hf datasets, so this is unidiomatic, but unavoidable.
         self.backend = ds["train"]
 
-        # set the label columns
-        if (
-            transform
-            and _transform_kwargs
-            and _transform_kwargs.get("columns") is not None
-        ):
-            self.feature_columns = [
-                c for c in _transform_kwargs["columns"] if c not in self.label_columns
-            ]
-        else:
-            self.feature_columns = [
-                c for c in self.backend.column_names if c not in self.label_columns
-            ]
-
         if not self.feature_columns:
             raise ValueError("Error, feature columns cannot be empty")
 
@@ -216,17 +206,26 @@ class TabularDataset(torch.utils.data.Dataset):
         """
         return cls(**cfg)
 
+    @property
+    def feature_columns(self) -> list[str]:
+        """Return the configured feature columns in their selected order.
+
+        With a lazy transform, this describes its input columns. The
+        transform's output columns are resolved when the batch is read.
+        """
+        if isinstance(self.backend, datasets.IterableDataset):
+            columns = self.backend.column_names
+        else:
+            columns = self.backend.format["columns"]
+        return [column for column in columns if column not in self.label_columns]
+
     def reset_format(self):
         """Reset the format set with `set_format`."""
         if self.active_transform:
             raise ValueError(
                 "reset_format cannot be used when a transform is active because it would erase any column selection done there"
             )
-        self.backend.reset_format()
         self.backend.set_format(type="torch")
-        self.feature_columns = [
-            c for c in self.backend.column_names if c not in self.label_columns
-        ]
 
     def set_format(
         self,
@@ -253,29 +252,22 @@ class TabularDataset(torch.utils.data.Dataset):
         if columns is not None and all(c in self.label_columns for c in columns):
             raise ValueError("Passed columns only contain label columns")
 
-        _cols = columns
-        if columns:
-            _cols = list(dict.fromkeys(columns + self.label_columns))
+        if columns is not None:
+            columns = list(dict.fromkeys(columns + self.label_columns))
 
         self.backend.set_format(
             type="torch",
-            columns=_cols,
+            columns=columns,
             output_all_columns=False,
             **format_kwargs,
         )
 
-        if _cols is None:
-            self.feature_columns = [
-                c for c in self.backend.column_names if c not in self.label_columns
-            ]
-        else:
-            self.feature_columns = [c for c in _cols if c not in self.label_columns]
-
     def _compute_returned_feature_columns(self, raw: dict) -> list[str]:
-        configured = set(self.feature_columns)
+        feature_columns = self.feature_columns
+        configured = set(feature_columns)
         labels = set(self.label_columns)
 
-        columns = [column for column in self.feature_columns if column in raw]
+        columns = [column for column in feature_columns if column in raw]
         columns.extend(
             column
             for column in raw
@@ -305,8 +297,10 @@ class TabularDataset(torch.utils.data.Dataset):
                 label columns, ``targets`` has shape ``(0,)`` for one sample
                 or ``(n, 0)`` for multiple samples.
         """
-        # split into X, y with self.label_columns
-        raw = self.backend[idx]
+        return self._stack_columns(self.backend[idx])
+
+    def _stack_columns(self, raw: dict) -> tuple[torch.Tensor, torch.Tensor]:
+        """Split formatted columns into feature and label tensors."""
         x_columns = self._compute_returned_feature_columns(raw)
         X = torch.stack([torch.as_tensor(raw[c]) for c in x_columns], dim=-1).to(
             torch.float32
@@ -325,6 +319,60 @@ class TabularDataset(torch.utils.data.Dataset):
         else:
             y = X.new_empty((*X.shape[:-1], 0))
         return X, y
+
+    def _can_prebatch_arrow(self) -> bool:
+        """Check that raw lookup and column stacking preserve sample values."""
+        backend = self.backend
+        spec = backend.format
+        dtype = spec["format_kwargs"].get("dtype")
+        if (
+            self.active_transform
+            or backend._indices is not None
+            or spec["type"] != "torch"
+            or spec["output_all_columns"]
+            or spec["format_kwargs"].keys() - {"dtype"}
+            or ("dtype" in spec["format_kwargs"] and dtype is None)
+        ):
+            return False
+
+        table = backend.data.table
+        columns = dict.fromkeys(c for c in table.column_names if c in spec["columns"])
+        features = self._compute_returned_feature_columns(columns)
+        if not features or any(label not in columns for label in self.label_columns):
+            return False
+
+        types = {c: table.schema.field(c).type for c in columns}
+        numeric_types = (pa.types.is_boolean, pa.types.is_integer, pa.types.is_floating)
+        if any(
+            not any(matches(field_type) for matches in numeric_types)
+            or table[c].null_count
+            for c, field_type in types.items()
+        ):
+            return False
+        # Mixed inferred label dtypes can promote differently when stacked.
+        return dtype is not None or any(
+            all(matches(types[c]) for c in self.label_columns)
+            for matches in numeric_types
+        )
+
+    def _get_arrow_batch(
+        self, indices: Sequence[int], *, subset_indices: list[Sequence[int]]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Gather one training batch using the original Arrow-backed dataset."""
+        for subset in subset_indices:
+            indices = [subset[index] for index in indices]
+
+        # Keep the HF backend as worker state so spawn can reopen its cache.
+        backend = self.backend
+        spec = backend.format
+        table = backend.data.table.select(spec["columns"])
+        rows = np.fromiter(indices, dtype=np.int64)
+        rows[rows < 0] += table.num_rows
+        formatter = get_formatter(
+            "torch", features=backend.features, **spec["format_kwargs"]
+        )
+        X, y = self._stack_columns(formatter.format_batch(table.take(rows)))
+        return X, y.squeeze(-1) if self.squeeze_labels else y
 
     def __getitems__(
         self, idxs: Sequence[int]

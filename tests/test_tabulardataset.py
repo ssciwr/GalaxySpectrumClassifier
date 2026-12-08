@@ -435,6 +435,19 @@ def test_tabulardataset_set_format_selects_columns_and_preserves_labels(
     assert torch.equal(sliced_y, torch.tensor([[0], [1]]))
 
 
+def test_feature_columns_follow_backend_format_order(data_dir, tmp_path):
+    ds = TabularDataset(
+        str(data_dir), label_columns="source", hf_dataset_kwargs=_hf_kwargs(tmp_path)
+    )
+
+    ds.backend.set_format("torch", columns=["b", "a", "source"])
+
+    assert ds.feature_columns == ["b", "a"]
+    X, y = next(iter(DataLoader(ds, batch_size=2)))
+    assert torch.equal(X, torch.tensor([[10.0, 1.0], [20.0, 2.0]]))
+    assert torch.equal(y, torch.tensor([0, 1]))
+
+
 def test_tabulardataset_set_format_selected_columns_work_with_dataloader(
     data_dir, tmp_path
 ):
