@@ -8,8 +8,8 @@ from torch.utils.data import DataLoader, Dataset, Subset
 from .data import TabularDataset
 
 
-def _arrow_training_loader(dataset: Dataset, **kwargs: Any) -> DataLoader:
-    """Gather Arrow batches in the order selected by PyTorch's sampler."""
+def _make_training_loader(dataset: Dataset, **kwargs: Any) -> DataLoader:
+    """Build the training loader, using Arrow batches when supported."""
     loader = DataLoader(dataset, **kwargs)
     if (
         loader.batch_size is None

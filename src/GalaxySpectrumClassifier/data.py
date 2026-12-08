@@ -94,9 +94,9 @@ class TabularDataset(torch.utils.data.Dataset):
                 Regression losses like ``MSELoss`` instead need the target
                 shape to match the model's output shape (e.g. ``(n, 1)`` for
                 a single regression target), so callers doing regression
-                should pass ``False``. Only affects batched access via
-                ``__getitems__``; ``__getitem__`` never squeezes. Defaults
-                to True.
+                should pass ``False``. Applies to ``__getitems__`` and Arrow
+                training batches. Direct ``__getitem__`` access retains the
+                label dimension. Defaults to True.
             hf_dataset_kwargs (dict[str, Any] | None, optional): Additional
                 keyword arguments forwarded to ``datasets.load_dataset``.
                 ``data_files`` is passed through unchanged and may be used

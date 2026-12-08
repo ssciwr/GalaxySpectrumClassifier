@@ -5,7 +5,7 @@ time. It adds callbacks, checkpointing, early stopping, and learning-rate
 scheduling on top of the shared trainer lifecycle.
 """
 
-from ._arrow_loading import _arrow_training_loader
+from ._arrow_loading import _make_training_loader
 from .base import Trainable, TrainerProtocol
 from .data import TabularDataset
 from .utils import (
@@ -656,7 +656,7 @@ class EpochTrainer(TrainerProtocol):
         module = model_t(*(args or []), **(resolve_type_kwargs(kwargs or {})))
         skorch_kwargs = {}
         if prebatch_arrow:
-            skorch_kwargs["iterator_train"] = _arrow_training_loader
+            skorch_kwargs["iterator_train"] = _make_training_loader
         if self.task == "multiclass-classification":
             skorch_kwargs["classes"] = range(nclasses)
 
