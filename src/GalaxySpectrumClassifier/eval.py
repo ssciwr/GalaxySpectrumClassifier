@@ -52,6 +52,30 @@ def bpt_features(
     return coordinates
 
 
+def _hyperbolic_boundary(
+    x: ArrayLike, asymptote: float, intercept: float
+) -> NDArray[np.float64]:
+    """Evaluate the left branch shared by the Kauffmann and Kewley curves."""
+    x = np.asarray(x, dtype=np.float64)
+    boundary = np.full_like(x, np.nan)
+    np.divide(0.61, x - asymptote, out=boundary, where=np.isfinite(x) & (x < asymptote))
+    boundary += intercept
+    return boundary
+
+
+def kauffmann_2003(x: ArrayLike) -> NDArray[np.float64]:
+    """Evaluate the Kauffmann et al. (2003) empirical star-forming boundary.
+
+    Args:
+        x: Log10 of the [N II] 6584 to H-alpha flux ratio.
+
+    Returns:
+        Boundary in log10([O III] 5007 / H-beta). The published left
+        branch is defined for x < 0.05. Other inputs return NaN.
+    """
+    return _hyperbolic_boundary(x, asymptote=0.05, intercept=1.30)
+
+
 def kewley_2001(x: ArrayLike) -> NDArray[np.float64]:
     """Evaluate the Kewley et al. (2001) maximum-starburst curve.
 
@@ -62,11 +86,22 @@ def kewley_2001(x: ArrayLike) -> NDArray[np.float64]:
         Boundary in log10([O III] 5007 / H-beta). The published left
         branch is defined for x < 0.47. Other inputs return NaN.
     """
+    return _hyperbolic_boundary(x, asymptote=0.47, intercept=1.19)
+
+
+def schawinski_2007(x: ArrayLike) -> NDArray[np.float64]:
+    """Evaluate the Schawinski et al. (2007) Seyfert–LINER dividing line.
+
+    Args:
+        x: Log10 of the [N II] 6584 to H-alpha flux ratio.
+
+    Returns:
+        Boundary in log10([O III] 5007 / H-beta), or NaN for nonfinite
+        inputs. Apply this line to spectra in the AGN region to classify
+        Seyferts above the line and LINERs below it.
+    """
     x = np.asarray(x, dtype=np.float64)
-    boundary = np.full_like(x, np.nan)
-    np.divide(0.61, x - 0.47, out=boundary, where=np.isfinite(x) & (x < 0.47))
-    boundary += 1.19
-    return boundary
+    return np.where(np.isfinite(x), 1.05 * x + 0.45, np.nan)
 
 
 class BPTClassifier(ClassifierMixin, BaseEstimator):

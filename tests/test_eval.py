@@ -86,3 +86,22 @@ def test_dataset_predictions_align_with_source_and_mark_abstentions(tmp_path):
         )
         == 1.0
     )
+
+
+def test_classical_bpt_boundaries_reproduce_the_published_curves():
+    """Check the demarcation values and the domain of each curved boundary."""
+    from GalaxySpectrumClassifier.eval import kauffmann_2003, schawinski_2007
+
+    x = np.array([-1.0, -0.5, 0.05, 0.47, 0.5])
+    np.testing.assert_allclose(
+        kauffmann_2003(x),
+        [0.7190476190, 0.1909090909, np.nan, np.nan, np.nan],
+    )
+    np.testing.assert_allclose(
+        kewley_2001(x),
+        [0.7750340136, 0.5611340206, -0.2623809524, np.nan, np.nan],
+    )
+    np.testing.assert_allclose(
+        schawinski_2007(x),
+        [-0.6, -0.075, 0.5025, 0.9435, 0.975],
+    )
