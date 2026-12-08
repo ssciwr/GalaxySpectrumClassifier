@@ -145,3 +145,65 @@ def test_schawinski_classifier_only_labels_rows_on_the_agn_side(tmp_path):
     )
     with pytest.raises(ValueError, match="outside"):
         classifier.predict(coordinates)
+
+
+def test_plot_bpt_groups_valid_points_and_draws_the_selected_models(tmp_path):
+    """Show the valid points together and in consistent metallicity panels."""
+    from GalaxySpectrumClassifier.eval import plot_bpt
+
+    csv_path = tmp_path / "spectra.csv"
+    csv_path.write_text(
+        "nii,ha,oiii,hb,metallicity_block,source\n"
+        "1,10,1,10,6.8–6.9,AGN\n"
+        "10,10,100,10,7.0–7.1,AGN\n"
+        "1,10,100,10,6.8–6.9,HII\n"
+        "1,100,1,10,7.0–7.1,HII\n"
+        "1,0,1,10,7.0–7.1,HII\n",
+        encoding="utf-8",
+    )
+    dataset = TabularDataset(
+        label_columns="source",
+        hf_dataset_kwargs={
+            "data_files": str(csv_path),
+            "cache_dir": str(tmp_path / "hf_cache"),
+        },
+    )
+    flux_columns = ("nii", "ha", "oiii", "hb")
+
+    combined = plot_bpt(
+        dataset, color_by="metallicity_block", flux_columns=flux_columns
+    )
+    overview, colorbar = combined.axes
+    assert {tick.get_text() for tick in colorbar.get_yticklabels()} == {
+        "6.8–6.9",
+        "7.0–7.1",
+    }
+    assert sum(len(points.get_offsets()) for points in overview.collections) == 4
+    assert len(overview.lines) == 2
+
+    faceted = plot_bpt(
+        dataset,
+        split_by="metallicity_block",
+        models={"Kewley": kewley_2001, "Schawinski": schawinski_2007},
+        flux_columns=flux_columns,
+    )
+    panels = [axis for axis in faceted.axes if axis.axison]
+    assert [panel.get_title() for panel in panels] == ["6.8–6.9", "7.0–7.1"]
+    assert panels[0].get_xlim() == panels[1].get_xlim()
+    assert panels[0].get_ylim() == panels[1].get_ylim()
+    expected = [
+        {"AGN": [-1.0, -1.0], "HII": [-1.0, 1.0]},
+        {"AGN": [0.0, 1.0], "HII": [-2.0, -1.0]},
+    ]
+    for panel, expected_points in zip(panels, expected, strict=True):
+        assert [curve.get_label() for curve in panel.lines] == ["Kewley", "Schawinski"]
+        points_by_source = {points.get_label(): points for points in panel.collections}
+        assert points_by_source.keys() == expected_points.keys()
+        for label, point in expected_points.items():
+            np.testing.assert_array_equal(
+                points_by_source[label].get_offsets(), [point]
+            )
+        assert not np.array_equal(
+            points_by_source["AGN"].get_paths()[0].vertices,
+            points_by_source["HII"].get_paths()[0].vertices,
+        )
