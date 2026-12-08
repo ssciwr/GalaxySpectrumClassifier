@@ -37,7 +37,7 @@ and PyTorch/skorch trainers, evaluation, snapshots, model export, and inference.
 - Trainer output directories must not already exist for new runs; choose a fresh output path to avoid overwriting experiments.
 - Run tests with `python -m pytest`.
 - Check line coverage with `python -m pytest --cov=GalaxySpectrumClassifier --cov-report=term-missing` and branch coverage with `python -m pytest --cov=GalaxySpectrumClassifier --cov-report=term-missing --cov-branch`. Both are important.
-- Install documentation dependencies with `python -m pip install --editable ".[docs]"` and build with `python -m sphinx -W -M html doc doc/build`.
+- Install documentation dependencies with `python -m pip install --editable ".[docs]"` and build with `python -m sphinx -M html doc doc/build -W`.
 - There is currently no root `dvc.yaml`; do not assume a DVC pipeline or CLI entry point exists.
 
 ## Restrictions
