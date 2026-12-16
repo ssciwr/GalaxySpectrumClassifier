@@ -9,6 +9,9 @@ from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.svm import LinearSVC
 from sklearn.linear_model import LinearRegression
 from sklearn.calibration import CalibratedClassifierCV
+from sklearn.frozen import FrozenEstimator
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 from sklearn.datasets import make_classification, make_regression
 from sklearn.metrics import (
     accuracy_score,
@@ -614,3 +617,107 @@ def test_simple_trainer_save_snapshot_rejects_live_object_config(
 
     with pytest.raises(yaml.representer.RepresenterError):
         trainer.save_snapshot(tmp_path)
+
+
+def _frozen_scaler_pipeline(dataset):
+    """Build a pipeline whose first step is an already-fitted, frozen scaler.
+
+    The scaler is fitted on shifted data, so a refit by the trainer would be
+    visible as a change of its learned mean.
+    """
+    X, _ = to_xy(dataset)
+    scaler = StandardScaler().fit(X + 100)
+    pipeline = Pipeline(
+        [
+            ("scale", FrozenEstimator(scaler)),
+            ("forest", RandomForestClassifier(n_estimators=10, random_state=42)),
+        ]
+    )
+    return scaler, pipeline
+
+
+def test_simple_trainer_uses_injected_model_as_is(synthetic_dataset, tmp_path):
+    _, pipeline = _frozen_scaler_pipeline(synthetic_dataset)
+
+    trainer = SimpleTrainer(output_path=str(tmp_path / "training"), model=pipeline)
+
+    assert trainer.model is pipeline
+
+
+def test_simple_trainer_fits_injected_pipeline_without_refitting_frozen_step(
+    synthetic_dataset, tmp_path
+):
+    scaler, pipeline = _frozen_scaler_pipeline(synthetic_dataset)
+    mean_before = scaler.mean_.copy()
+    trainer = SimpleTrainer(output_path=str(tmp_path / "training"), model=pipeline)
+
+    trainer.fit(synthetic_dataset)
+
+    # The frozen step keeps what it learned elsewhere, the forest is trained.
+    np.testing.assert_array_equal(scaler.mean_, mean_before)
+    X, y = to_xy(synthetic_dataset)
+    expected = accuracy_score(y, pipeline.predict(X))
+    assert trainer.evaluate(synthetic_dataset) == {"accuracy_score": expected}
+
+
+def test_simple_trainer_requires_model_type_or_model(tmp_path):
+    with pytest.raises(ValueError, match="exactly one of model_type or model"):
+        SimpleTrainer(output_path=str(tmp_path / "training"))
+
+
+def test_simple_trainer_rejects_model_type_together_with_model(
+    random_forest_model, tmp_path
+):
+    with pytest.raises(ValueError, match="exactly one of model_type or model"):
+        SimpleTrainer(
+            output_path=str(tmp_path / "training"),
+            model_type="sklearn.ensemble.RandomForestClassifier",
+            model=random_forest_model,
+        )
+
+
+def test_simple_trainer_rejects_calibrator_with_injected_model(
+    random_forest_model, tmp_path
+):
+    # An injected model is used as given, so calibration has to be part of it.
+    with pytest.raises(ValueError, match="calibrator"):
+        SimpleTrainer(
+            output_path=str(tmp_path / "training"),
+            model=random_forest_model,
+            calibrator_type="sklearn.calibration.CalibratedClassifierCV",
+        )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"model_type": "sklearn.ensemble.RandomForestClassifier", "model": object()},
+    ],
+    ids=["neither", "both"],
+)
+def test_simple_trainer_invalid_model_arguments_create_no_output_directory(
+    arguments, tmp_path
+):
+    output_path = tmp_path / "training"
+
+    with pytest.raises(ValueError):
+        SimpleTrainer(output_path=str(output_path), **arguments)
+
+    assert not output_path.exists()
+
+
+def test_simple_trainer_save_load_snapshot_with_injected_model(
+    synthetic_dataset, tmp_path
+):
+    _, pipeline = _frozen_scaler_pipeline(synthetic_dataset)
+    trainer = SimpleTrainer(output_path=str(tmp_path / "training"), model=pipeline)
+    trainer.fit(synthetic_dataset)
+
+    trainer.save_snapshot(tmp_path)
+    loaded = SimpleTrainer.load_snapshot(tmp_path)
+
+    X, _ = to_xy(synthetic_dataset)
+    assert isinstance(loaded.model, Pipeline)
+    np.testing.assert_array_equal(loaded.model.predict(X), trainer.model.predict(X))
+    assert loaded.config == trainer.config

@@ -35,7 +35,7 @@ class SimpleTrainer(TrainerProtocol):
     def __init__(
         self,
         output_path: str,
-        model_type: str,
+        model_type: str | None = None,
         model_args: list[Any] | None = None,
         model_kwargs: dict[str, Any] | None = None,
         calibrator_type: str | None = None,
@@ -46,6 +46,7 @@ class SimpleTrainer(TrainerProtocol):
         seed: int = 42,
         name: str | None = None,
         _allow_existing_output_path: bool = False,
+        model: Trainable | None = None,
     ):
         """Configure a model, optional calibration, and evaluation metrics.
 
@@ -54,7 +55,9 @@ class SimpleTrainer(TrainerProtocol):
                 uses this directory directly when ``name`` is None, or the
                 ``output_path/name`` subdirectory otherwise. The final
                 directory must not already exist, unless  _allow_existing_output_path is set.
-            model_type (str): Dotted import path identifying the model class.
+            model_type (str | None, optional): Dotted import path identifying
+                the model class. Pass exactly one of ``model_type`` and
+                ``model``. Defaults to None.
             model_args (list[Any] | None, optional): Positional arguments
                 used to construct the model. Defaults to None.
             model_kwargs (dict[str, Any] | None, optional): Keyword arguments
@@ -95,14 +98,24 @@ class SimpleTrainer(TrainerProtocol):
                 Defaults to 42.
             name (str | None, optional): Experiment-name subdirectory appended
                 to ``output_path``. Defaults to None.
+            model (Trainable | None, optional): A ready-made model or
+                pipeline, used exactly as given, e.g. a pipeline with a
+                ``FrozenEstimator`` step that must not be refitted. It
+                cannot be combined with ``model_type`` or a calibrator; wrap
+                it in the calibrator yourself. The saved configuration
+                cannot describe it, so a snapshot keeps it only in
+                ``model.skops``. Defaults to None.
 
         Raises:
-            ValueError: If ``task`` is unsupported, or calibration is requested
-                for regression.
+            ValueError: If ``task`` is unsupported, calibration is requested
+                for regression, or not exactly one of ``model_type`` and
+                ``model`` is given, or ``model`` is combined with a
+                calibrator.
             ModuleNotFoundError: If a configured model, calibrator, or metric
                 import path cannot be found.
         """
 
+        self._validate_model_arguments(model_type, model, calibrator_type)
         if task == "regression" and calibrator_type is not None:
             raise ValueError("Error, regression tasks cannot be calibrated")
 
@@ -134,21 +147,49 @@ class SimpleTrainer(TrainerProtocol):
         self.seed = seed
         self.rng = np.random.default_rng(self.seed)
 
-        # self.model is either the bare estimator, or the calibrator wrapping
-        # it if calibrator_type was given - see build_model().
-        self.model: Trainable = self.build_model(
-            model_type,
-            model_args,
-            model_kwargs,
-            calibrator_type,
-            calibrator_args,
-            calibrator_kwargs,
-        )
+        if model is not None:
+            self.model: Trainable = model
+        else:
+            # self.model is either the bare estimator, or the calibrator
+            # wrapping it if calibrator_type was given - see build_model().
+            self.model = self.build_model(
+                model_type,
+                model_args,
+                model_kwargs,
+                calibrator_type,
+                calibrator_args,
+                calibrator_kwargs,
+            )
         # Resolve metric specs to callables once up front, so evaluate()
         # don't repeat the load_type/lookup work on every call.
         self.metrics: list[MetricSpec] = self._build_metrics(
             metrics if metrics is not None else DEFAULT_METRICS[task]
         )
+
+    @staticmethod
+    def _validate_model_arguments(
+        model_type: str | None,
+        model: Trainable | None,
+        calibrator_type: str | None,
+    ) -> None:
+        """Reject argument combinations that do not name exactly one model.
+
+        Runs before anything is created on disk, so an invalid call leaves no
+        output directory behind.
+
+        Raises:
+            ValueError: If not exactly one of ``model_type`` and ``model`` is
+                given, or ``model`` is combined with ``calibrator_type``.
+        """
+        if (model_type is None) == (model is None):
+            raise ValueError("Pass exactly one of model_type or model.")
+        if model is not None and calibrator_type is not None:
+            # An injected model is used as given, so calibration has to be part
+            # of it. Wrapping it here would need a second construction path.
+            raise ValueError(
+                "calibrator_type cannot be combined with model: wrap the model "
+                "in the calibrator before passing it."
+            )
 
     def build_model(
         self,
@@ -437,9 +478,15 @@ class SimpleTrainer(TrainerProtocol):
             config["output_path"] = save_to
         else:
             config["_allow_existing_output_path"] = True
-        trainer = cls(**config)
-        trainer.model = trainer._load_model(directory / "model.skops")
-        return trainer
+        saved_model = cls._load_model(directory / "model.skops")
+        if config["model_type"] is None:
+            # The model was passed in as an object, so the saved config has no
+            # description of it and the trainer is built around the loaded one.
+            return cls(**config, model=saved_model)
+        else:
+            trainer = cls(**config)
+            trainer.model = saved_model
+            return trainer
 
     def export_model(self, path: str | Path) -> None:
         """Save only the fitted model, without trainer configuration.
@@ -452,7 +499,8 @@ class SimpleTrainer(TrainerProtocol):
         """
         sio.dump(self.model, path)
 
-    def _load_model(self, path: str | Path) -> Trainable:
+    @staticmethod
+    def _load_model(path: str | Path) -> Trainable:
         """Load a model saved independently of a trainer.
 
         Args:
