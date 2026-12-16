@@ -8,5 +8,6 @@ API reference
    api/simple_trainer
    api/epoch_trainer
    api/model_loading
+   api/eval
    api/utils
    api/base
