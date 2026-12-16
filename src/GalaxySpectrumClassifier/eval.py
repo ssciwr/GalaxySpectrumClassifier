@@ -62,7 +62,12 @@ def _hyperbolic_boundary(
     """Evaluate the left branch shared by the Kauffmann and Kewley curves."""
     x = np.asarray(x, dtype=np.float64)
     boundary = np.full_like(x, np.nan)
-    np.divide(0.61, x - asymptote, out=boundary, where=np.isfinite(x) & (x < asymptote))
+    np.divide(
+        0.61,
+        x - asymptote,
+        out=boundary,
+        where=np.isfinite(x) & (x < asymptote),
+    )
     boundary += intercept
     return boundary
 
@@ -133,6 +138,7 @@ def plot_bpt(
     flux_columns: tuple[str, str, str, str] | None = None,
     color_by: str | None = None,
     label_column: str | None = None,
+    figsize: tuple[float, float] = (8.5, 5.5),
 ) -> Figure:
     """Plot [N II] BPT coordinates with optional facets and diagnostic curves.
 
@@ -151,7 +157,7 @@ def plot_bpt(
             without a colorbar.
         label_column: Optional column whose values determine point
             markers. Defaults to the dataset's sole label column if set.
-
+        figsize: tuple of floats giving the figure size in inches. Optional. Defaults to (8.5, 5.5)
     Returns:
         A Matplotlib figure. Rows with invalid fluxes are omitted.
 
@@ -204,14 +210,17 @@ def plot_bpt(
         }
     curve_x = np.linspace(*xlim, 2048)
     curves = [
-        (name, np.broadcast_to(np.asarray(model(curve_x), dtype=float), curve_x.shape))
+        (
+            name,
+            np.broadcast_to(np.asarray(model(curve_x), dtype=float), curve_x.shape),
+        )
         for name, model in models.items()
     ]
 
     ncols = min(len(panels), 3)
     nrows = (len(panels) + ncols - 1) // ncols
     figure = Figure(
-        figsize=(8.5, 5.5) if split_by is None else (4 * ncols, 3 * nrows),
+        figsize=figsize if split_by is None else (4 * ncols, 3 * nrows),
         layout="constrained",
     )
     axes = figure.subplots(
@@ -281,7 +290,9 @@ def plot_bpt(
     handles = [*class_handles, *panel_axes[0].lines]
     if handles:
         figure.legend(
-            handles=handles, loc="outside upper center", ncols=min(4, len(handles))
+            handles=handles,
+            loc="outside upper center",
+            ncols=min(4, len(handles)),
         )
 
     if color_by is not None:
