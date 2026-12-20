@@ -28,6 +28,7 @@ dependencies = [
     "matplotlib>=3.11.0",
     "mlflow>=3.17.0",
     "numpy>=2.5.0",
+    "optuna>=5.0.0",
     "pandas[parquet]>=3.0.3",
     "plotly>=7.2.0",
     "pyarrow>=25.0.0",
