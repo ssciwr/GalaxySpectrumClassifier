@@ -41,7 +41,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-tests = ["pytest", "pytest-cov", "nbval", "ipywidgets"]
+tests = ["pytest", "pytest-cov", "nbval", "ipywidgets", "hypothesis>=6.169.0"]
 docs = [
     "nbsphinx",
     "nbsphinx-link",
