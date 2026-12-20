@@ -1,7 +1,11 @@
-import pytest
-import pandas as pd
-import numpy as np
+from collections.abc import Iterator
 from pathlib import Path
+from uuid import uuid4
+
+import mlflow
+import numpy as np
+import pandas as pd
+import pytest
 
 
 def build_data():
@@ -90,3 +94,33 @@ def create_data_nonstandard(tmp_path):
             file.write("// comment below")
 
     return datapath
+
+
+@pytest.fixture(scope="session")
+def tracking_uri(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """One MLflow SQLite database for the whole session.
+
+    Creating a database runs MLflow's schema migrations, which takes seconds.
+    Sharing one database and isolating the tests by experiment keeps the suite
+    fast without letting tests see each other's runs.
+    """
+    database = tmp_path_factory.mktemp("mlflow") / "mlflow.db"
+    return f"sqlite:///{database}"
+
+
+@pytest.fixture
+def mlflow_experiment(tracking_uri: str, tmp_path: Path) -> Iterator[str]:
+    """Create a fresh MLflow experiment and return its name.
+
+    The experiment is created up front with an artifact location in
+    ``tmp_path``: ``mlflow.set_experiment`` then reuses it, instead of creating
+    one whose artifacts land in ``./mlruns`` of the working directory.
+    """
+    mlflow.set_tracking_uri(tracking_uri)
+    name = f"test-{uuid4().hex}"
+    mlflow.create_experiment(name, artifact_location=(tmp_path / "artifacts").as_uri())
+    yield name
+    # A failing test can leave runs open; they would become the parent of
+    # the next test's runs.
+    while mlflow.active_run() is not None:
+        mlflow.end_run()

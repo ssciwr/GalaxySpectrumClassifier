@@ -26,8 +26,10 @@ classifiers = [
 dependencies = [
     "cachetools>=7.1.7",
     "matplotlib>=3.11.0",
+    "mlflow>=3.17.0",
     "numpy>=2.5.0",
     "pandas[parquet]>=3.0.3",
+    "plotly>=7.2.0",
     "pyarrow>=25.0.0",
     "pyaml>=26.2.1",
     "scikit-learn>=1.9.0",
@@ -41,7 +43,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-tests = ["pytest", "pytest-cov", "nbval", "ipywidgets"]
+tests = ["pytest", "pytest-cov", "nbval", "ipywidgets", "hypothesis>=6.169.0"]
 docs = [
     "nbsphinx",
     "nbsphinx-link",

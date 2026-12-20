@@ -10,4 +10,5 @@ API reference
    api/model_loading
    api/eval
    api/utils
+   api/mlflow_support
    api/base
