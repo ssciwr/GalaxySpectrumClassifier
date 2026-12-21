@@ -12,4 +12,5 @@ API reference
    api/utils
    api/mlflow_support
    api/optuna_support
+   api/optuna_study
    api/base
