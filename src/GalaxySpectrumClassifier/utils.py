@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import torch.utils.data
 
 
@@ -161,3 +162,23 @@ def to_xy(
         y = y.squeeze(-1)
 
     return X, y
+
+
+def to_numbers(column: pd.Series) -> pd.Series:
+    """Convert a column of numbers written as text back to numbers.
+
+    MLflow stores every parameter as text, which would sort "100" before "20".
+    A column is converted only if all of its entries are numbers, so that a
+    categorical parameter such as ``class_weight`` is never partly converted.
+
+    Args:
+        column: Column of text entries.
+
+    Returns:
+        The column as numbers, or the unchanged column if any entry is not a number.
+    """
+    try:
+        return pd.to_numeric(column)
+    except (ValueError, TypeError):
+        # Categorical params such as class_weight or bootstrap stay as they are.
+        return column
