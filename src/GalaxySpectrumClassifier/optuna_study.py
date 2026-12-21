@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 import mlflow
+import optuna
+import pandas as pd
 import yaml
 
 from GalaxySpectrumClassifier.base import TrainerProtocol
@@ -25,7 +27,9 @@ from GalaxySpectrumClassifier.optuna_support import (
 )
 from GalaxySpectrumClassifier.optuna_types import (
     DatasetSplit,
+    EvaluateWithData,
     SamplerFactory,
+    SuggestFromData,
     Visualization,
 )
 from GalaxySpectrumClassifier.simple_trainer import SimpleTrainer
@@ -106,9 +110,44 @@ def fit_and_evaluate(
     # The study configs intentionally have no calibrator, so this trains the
     # bare classifier for speed and simplicity.
     trainer = trainer_class.from_config(trial_config["trainer"])
-    trainer.train(train_dataset)
+    # Epoch-based trainers choose their best epoch on the validation data; the
+    # others ignore it. The reported metrics are therefore those of the data the
+    # epoch was chosen on, which the study configs accept for the MLP.
+    trainer.train(train_dataset, validation_data=test_dataset)
     mlflow.log_text(yaml.safe_dump(trial_config), "config.yaml")
     return trainer.evaluate(test_dataset)
+
+
+def suggest_from_config(
+    trial: optuna.Trial, config: dict[str, Any], train_dataset: TabularDataset
+) -> dict[str, Any]:
+    """Sample every parameter of the search space declared in the config.
+
+    Args:
+        trial: The running Optuna trial.
+        config: Study config; ``optimization.search_space`` declares the space.
+        train_dataset: Not used here. Other sampling functions need it, for
+            example to offer the columns of the dataset, and all share one
+            signature.
+
+    Returns:
+        The sampled value of every parameter.
+    """
+    return suggest_from_space(trial, config["optimization"]["search_space"])
+
+
+def numeric_params(front: pd.DataFrame) -> pd.DataFrame:
+    """Pick the ``params.*`` columns of the Pareto trials and convert them to numbers.
+
+    MLflow stores params as text; as numbers they sort right.
+
+    Args:
+        front: The Pareto rows of ``OptunaExperiment.trials``.
+
+    Returns:
+        The parameter columns, numeric where all values are numbers.
+    """
+    return front.filter(like="params.").apply(to_numbers)
 
 
 def build_study(
@@ -119,6 +158,8 @@ def build_study(
     mlruns_dir: str | Path,
     trainer_class: type[TrainerProtocol] = SimpleTrainer,
     datasets: Callable[[dict[str, Any]], DatasetSplit] = config_datasets,
+    suggest: SuggestFromData = suggest_from_config,
+    evaluate: EvaluateWithData = fit_and_evaluate,
 ) -> OptunaExperiment:
     """Build the datasets and the objective of a study and set up the study.
 
@@ -132,6 +173,12 @@ def build_study(
         trainer_class: Trainer class that fits and evaluates the models.
         datasets: Dataset builder, called with the config. The default loads
             the config's train and test dataset without its excluded columns.
+        suggest: Samples the parameters of a trial, called with the trial, the
+            config and the training dataset. The default samples the config's
+            search space.
+        evaluate: Scores the sampled parameters, called as
+            ``evaluate(params, config, train_dataset, test_dataset,
+            trainer_class=trainer_class)`` like ``fit_and_evaluate``. The default trains the sampled model kwargs on the training data.
 
     Returns:
         The study, ready to run or to read back.
@@ -147,13 +194,11 @@ def build_study(
     )
     objective = OptunaObjective(
         logger=logger,
-        suggest=partial(suggest_from_space, search_space=optimization["search_space"]),
-        evaluate=partial(
-            fit_and_evaluate,
-            config=config,
-            train_dataset=train_dataset,
-            test_dataset=test_dataset,
-            trainer_class=trainer_class,
+        # The hooks get their arguments by position, so their parameter names are
+        # free; only trainer_class is a keyword, as in fit_and_evaluate.
+        suggest=lambda trial: suggest(trial, config, train_dataset),
+        evaluate=lambda params: evaluate(
+            params, config, train_dataset, test_dataset, trainer_class=trainer_class
         ),
         objectives=objectives,
     )
@@ -172,8 +217,7 @@ def build_study(
         config_path=config_path,
         sampler=sampler,
         objective=objective,
-        # MLflow stores params as text; show them as numbers so they sort right.
-        pareto_params=lambda front: front.filter(like="params.").apply(to_numbers),
+        pareto_params=numeric_params,
         log_params={
             **dataset_params,
             "train_rows": len(train_dataset),

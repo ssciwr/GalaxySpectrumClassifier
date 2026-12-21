@@ -23,6 +23,16 @@ type Suggest = Callable[[optuna.Trial], dict[str, Any]]
 # Scores the sampled parameters; returns metrics and possibly figures.
 type Evaluate = Callable[[dict[str, Any]], Mapping[str, Any]]
 
+# Like ``Suggest``, but called with the study config and the training dataset too:
+# ``suggest(trial, config, train_dataset)``.
+type SuggestFromData = Callable[
+    [optuna.Trial, dict[str, Any], TabularDataset], dict[str, Any]
+]
+
+# Like ``Evaluate``, but with what the trial trains on:
+# ``evaluate(params, config, train_dataset, test_dataset, trainer_class=...)``.
+type EvaluateWithData = Callable[..., Mapping[str, Any]]
+
 # Called as ``visualization(trials, **kwargs)``.
 type Visualization = Callable[..., None]
 

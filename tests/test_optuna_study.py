@@ -10,11 +10,15 @@ import pandas as pd
 import pytest
 import yaml
 from GalaxySpectrumClassifier import SimpleTrainer
+from hypothesis import given
+from hypothesis import strategies as st
 
 from GalaxySpectrumClassifier.optuna_study import (
     build_study,
     config_datasets,
     fit_and_evaluate,
+    numeric_params,
+    suggest_from_config,
 )
 
 RUN_NAME = "study"
@@ -36,6 +40,7 @@ def make_trainer_class(
 
         def train(self, train_data: Any, validation_data: Any = None) -> None:
             calls.append(("train", train_data))
+            calls.append(("validation_data", validation_data))
 
         def evaluate(self, data: Any) -> dict[str, float]:
             calls.append(("evaluate", data))
@@ -197,6 +202,25 @@ def test_fit_and_evaluate_trains_on_the_train_data_and_evaluates_on_the_test_dat
     assert arguments_of(calls, "evaluate") == [test_data]
 
 
+def test_fit_and_evaluate_hands_the_test_data_to_the_trainer_as_validation_data(
+    open_run: mlflow.ActiveRun,
+) -> None:
+    # Epoch-based trainers pick their best epoch on the validation data, so
+    # they need it during training; trainers that do not need it ignore it.
+    calls: list[tuple[str, Any]] = []
+    test_data = object()
+
+    fit_and_evaluate(
+        {},
+        {"trainer": {}},
+        object(),
+        test_data,
+        trainer_class=make_trainer_class(calls, {}),
+    )
+
+    assert arguments_of(calls, "validation_data") == [test_data]
+
+
 def test_fit_and_evaluate_lets_the_sampled_params_win_over_the_model_kwargs(
     open_run: mlflow.ActiveRun,
 ) -> None:
@@ -281,6 +305,70 @@ def test_fit_and_evaluate_trains_a_real_trainer_and_returns_its_metrics(
 
     assert set(result) == {"accuracy"}
     assert result["accuracy"] == pytest.approx(1.0)
+
+
+# --- suggest_from_config ---
+
+
+def test_suggest_from_config_samples_the_search_space_of_the_config() -> None:
+    config = {
+        "optimization": {
+            "search_space": {
+                "n_estimators": {"type": "int", "low": 1, "high": 5},
+                "criterion": {"type": "categorical", "choices": ["gini", "entropy"]},
+            }
+        }
+    }
+    trial = optuna.trial.FixedTrial({"n_estimators": 3, "criterion": "entropy"})
+
+    params = suggest_from_config(trial, config, object())
+
+    assert params == {"n_estimators": 3, "criterion": "entropy"}
+
+
+@given(value=st.integers(min_value=1, max_value=5))
+def test_suggest_from_config_returns_the_value_the_trial_chose(value: int) -> None:
+    config = {
+        "optimization": {
+            "search_space": {"n_estimators": {"type": "int", "low": 1, "high": 5}}
+        }
+    }
+
+    params = suggest_from_config(
+        optuna.trial.FixedTrial({"n_estimators": value}), config, object()
+    )
+
+    assert params == {"n_estimators": value}
+
+
+# --- numeric_params ---
+
+
+def test_numeric_params_keeps_only_the_params_columns_as_numbers() -> None:
+    front = pd.DataFrame(
+        {
+            "run_id": ["a", "b"],
+            "params.n_estimators": ["100", "20"],
+            "metrics.accuracy": [0.5, 0.6],
+        }
+    )
+
+    shown = numeric_params(front)
+
+    pd.testing.assert_frame_equal(
+        shown, pd.DataFrame({"params.n_estimators": [100, 20]})
+    )
+
+
+def test_numeric_params_leaves_text_params_as_text() -> None:
+    front = pd.DataFrame(
+        {"params.class_weight": ["balanced", "None"], "params.depth": ["3", "4"]}
+    )
+
+    shown = numeric_params(front)
+
+    assert shown["params.class_weight"].tolist() == ["balanced", "None"]
+    assert shown["params.depth"].tolist() == [3, 4]
 
 
 # --- config_datasets ---
@@ -519,3 +607,83 @@ def test_build_study_hands_the_config_to_the_visualization(
     ((trials, kwargs),) = plot_calls
     assert len(trials) == 2
     assert kwargs["config"] == config
+
+
+def test_build_study_samples_with_the_given_suggest_function(
+    tmp_path: Path, tracking_uri: str, experiment_name: str
+) -> None:
+    calls: list[tuple[str, Any]] = []
+    suggest_arguments: list[tuple[Any, ...]] = []
+    train_dataset, test_dataset = [0, 1, 2], [0, 1]
+    config_path, config = write_study_config(tmp_path, tracking_uri, experiment_name)
+
+    def suggest(
+        trial: optuna.Trial, study_config: dict[str, Any], train_data: Any
+    ) -> dict[str, Any]:
+        suggest_arguments.append((trial, study_config, train_data))
+        return {"n_estimators": 4}
+
+    experiment = build_study(
+        config_path,
+        sampler=optuna.samplers.RandomSampler,
+        visualization=recording_visualization([]),
+        mlruns_dir=tmp_path / "mlruns",
+        trainer_class=make_trainer_class(calls, {"accuracy": 0.5}),
+        datasets=lambda study_config: (train_dataset, test_dataset, {}),
+        suggest=suggest,
+    )
+
+    experiment.run()
+
+    assert len(suggest_arguments) == 2
+    for trial, study_config, train_data in suggest_arguments:
+        assert isinstance(trial, optuna.Trial)
+        assert study_config == config
+        assert train_data is train_dataset
+    # The sampled values reach the trainer, so the default evaluation still applies.
+    for trainer_config in arguments_of(calls, "from_config"):
+        assert trainer_config["model_kwargs"] == {"n_estimators": 4}
+
+
+def test_build_study_scores_with_the_given_evaluate_function(
+    tmp_path: Path, tracking_uri: str, experiment_name: str
+) -> None:
+    evaluate_arguments: list[tuple[dict[str, Any], dict[str, Any], Any, Any, Any]] = []
+    train_dataset, test_dataset = [0, 1, 2], [0, 1]
+    trainer_class = make_trainer_class([], {"accuracy": 0.1})
+    config_path, config = write_study_config(tmp_path, tracking_uri, experiment_name)
+
+    def evaluate(
+        params: dict[str, Any],
+        study_config: dict[str, Any],
+        train_data: Any,
+        test_data: Any,
+        *,
+        trainer_class: Any,
+    ) -> dict[str, float]:
+        evaluate_arguments.append(
+            (params, study_config, train_data, test_data, trainer_class)
+        )
+        return {"accuracy": 0.9}
+
+    experiment = build_study(
+        config_path,
+        sampler=optuna.samplers.RandomSampler,
+        visualization=recording_visualization([]),
+        mlruns_dir=tmp_path / "mlruns",
+        trainer_class=trainer_class,
+        datasets=lambda study_config: (train_dataset, test_dataset, {}),
+        evaluate=evaluate,
+    )
+
+    experiment.run()
+
+    assert len(evaluate_arguments) == 2
+    for params, study_config, train_data, test_data, used_trainer in evaluate_arguments:
+        assert set(params) == {"n_estimators"}
+        assert study_config == config
+        assert train_data is train_dataset
+        assert test_data is test_dataset
+        assert used_trainer is trainer_class
+    # The metrics of the given function, not of the trainer, are what is stored.
+    assert experiment.trials()["metrics.accuracy"].tolist() == [0.9, 0.9]
